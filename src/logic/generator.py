@@ -136,7 +136,7 @@ async def analyze_batch(sem, client, chunk_indices, chunk_rows):
 
 async def main():
     if not os.path.exists(INPUT_FILE):
-        print(f"错误: 未找到文件 {INPUT_FILE}。 সন")
+        print(f"错误: 未找到文件 {INPUT_FILE}")
         return
 
     # 加载数据
@@ -144,8 +144,8 @@ async def main():
         df = pd.read_csv(INPUT_FILE)
     else:
         df = pd.read_excel(INPUT_FILE)
-    
-    print(f"加载了 {len(df)} 行数据，来自 {INPUT_FILE}。 সন")
+
+    print(f"加载了 {len(df)} 行数据，来自 {INPUT_FILE}")
     
     client = AsyncAnthropic(api_key=API_KEY)
     sem = asyncio.Semaphore(CONCURRENCY)
@@ -248,15 +248,15 @@ async def analyze_batch(sem, client, chunk_indices, chunk_rows):
 
 async def main():
     if not os.path.exists(INPUT_FILE):
-        print(f"错误: 未找到文件 {INPUT_FILE}。 সন")
+        print(f"错误: 未找到文件 {INPUT_FILE}")
         return
 
     if INPUT_FILE.endswith('.csv'):
         df = pd.read_csv(INPUT_FILE)
     else:
         df = pd.read_excel(INPUT_FILE)
-    
-    print(f"加载了 {len(df)} 行数据，来自 {INPUT_FILE}。 সন")
+
+    print(f"加载了 {len(df)} 行数据，来自 {INPUT_FILE}")
     
     client = AsyncOpenAI(api_key=API_KEY, base_url=BASE_URL)
     sem = asyncio.Semaphore(CONCURRENCY)

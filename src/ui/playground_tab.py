@@ -113,6 +113,19 @@ def render_playground_tab(config):
     
     if run_btn:
         # --- Pre-run Checks ---
+        active_fields = [f for f in st.session_state.schema_fields if f.get("name")]
+        if not active_fields:
+            st.error("❌ 请先定义至少一个有效的 Schema 字段（字段名不能为空）。")
+            st.stop()
+
+        # Validate Enum fields have options
+        for f in active_fields:
+            if f["type"] == "Enum":
+                opts = [o.strip() for o in f.get("options", "").split(",") if o.strip()]
+                if not opts:
+                    st.error(f"❌ Enum 字段 `{f['name']}` 未定义选项，请在 Schema 编辑器中填写选项（逗号分隔）。")
+                    st.stop()
+
         if mode == "Chunking" and not is_chunkable_schema(st.session_state.schema_fields):
              st.error("❌ 当前 Schema 不支持分块处理。请修改 Schema 或关闭分块模式。")
              st.stop()
@@ -223,18 +236,100 @@ def render_playground_tab(config):
     if st.session_state.results_df is not None:
         st.markdown("---")
         st.subheader("3. 结果与导出")
-        
+
         # Metrics
         df_res = st.session_state.results_df
         if "_status" in df_res.columns:
             success_count = len(df_res[df_res["_status"] == "success"])
             error_count = len(df_res[df_res["_status"] == "error"])
-            rate = success_count / len(df_res) * 100
-            
+            rate = success_count / len(df_res) * 100 if len(df_res) > 0 else 0
+
             c1, c2, c3 = st.columns(3)
             c1.metric("成功条数", success_count)
             c2.metric("失败条数", error_count)
             c3.metric("成功率", f"{rate:.1f}%")
+
+            # --- Retry Failed Items ---
+            if error_count > 0 and mode != "TrueSkill":
+                st.warning(f"有 {error_count} 条标注失败。您可以重新运行失败的部分。")
+                if st.button("🔄 重试失败项 (Retry Failed)", type="secondary"):
+                    failed_indices = df_res[df_res["_status"] == "error"].index.tolist()
+                    # Map back to original df indices
+                    failed_orig_indices = []
+                    for fi in failed_indices:
+                        row = df_res.loc[fi]
+                        # Find original index from the data
+                        for col in st.session_state.df.columns:
+                            if col not in ["_status", "_error", "_raw_response"]:
+                                break
+                        # Use the DataFrame index from the original data
+                        orig_idx = df_res.index[fi] if fi < len(df_res) else fi
+                        failed_orig_indices.append(orig_idx)
+
+                    # Build retry subset from original data matching failed rows
+                    retry_df = st.session_state.df.loc[
+                        st.session_state.df.index.isin(
+                            df_res.loc[df_res["_status"] == "error"].index
+                        )
+                    ].copy()
+
+                    if len(retry_df) == 0:
+                        # Fallback: reconstruct from results_df
+                        error_rows = df_res[df_res["_status"] == "error"].copy()
+                        drop_cols = [c for c in error_rows.columns if c.startswith("_")]
+                        schema_field_names = [f["name"] for f in st.session_state.schema_fields if f.get("name")]
+                        drop_cols.extend([c for c in schema_field_names if c in error_rows.columns])
+                        retry_df = error_rows.drop(columns=[c for c in drop_cols if c in error_rows.columns])
+
+                    if len(retry_df) > 0:
+                        schema = convert_ui_fields_to_schema(st.session_state.schema_fields)
+
+                        retry_config = config.copy()
+                        retry_config["annotation_mode"] = mode
+                        retry_config["max_chunk_len"] = st.session_state.max_chunk_len
+                        retry_config["num_comparisons_per_item"] = st.session_state.num_comparisons_per_item
+                        retry_config["chunk_target_var"] = st.session_state.chunk_target_var
+
+                        with st.spinner(f"正在重试 {len(retry_df)} 条失败项..."):
+                            try:
+                                retry_results = asyncio.run(run_batch_annotation(
+                                    retry_df,
+                                    st.session_state.system_prompt,
+                                    st.session_state.user_prompt_template,
+                                    schema,
+                                    st.session_state.schema_fields,
+                                    retry_config
+                                ))
+
+                                # Merge retry results back into results_df
+                                retry_map = {res["index"]: res for res in retry_results}
+                                updated_data = []
+                                for index, row in df_res.iterrows():
+                                    row_data = row.to_dict()
+                                    if row_data.get("_status") == "error" and index in retry_map:
+                                        res = retry_map[index]
+                                        if res["status"] == "success":
+                                            parsed = res["parsed"]
+                                            for field in st.session_state.schema_fields:
+                                                fname = field["name"]
+                                                val = parsed.get(fname, None)
+                                                if isinstance(val, list):
+                                                    val = str(val)
+                                                row_data[fname] = val if val is not None else None
+                                            row_data["_raw_response"] = res["raw"]
+                                            row_data["_status"] = "success"
+                                            row_data.pop("_error", None)
+                                        else:
+                                            row_data["_error"] = res.get("error", "Retry failed")
+                                            row_data["_raw_response"] = res.get("raw", "")
+                                    updated_data.append(row_data)
+
+                                st.session_state.results_df = pd.DataFrame(updated_data)
+                                new_success = len([r for r in retry_results if r["status"] == "success"])
+                                st.success(f"重试完成！成功修复 {new_success}/{len(retry_results)} 条。")
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"重试过程中发生错误: {e}")
         
         st.dataframe(df_res.head(100), width="stretch")
         if len(df_res) > 100:

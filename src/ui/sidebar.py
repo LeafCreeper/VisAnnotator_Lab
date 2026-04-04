@@ -126,6 +126,35 @@ def render_sidebar():
         if uploaded_config is not None:
             try:
                 loaded_conf = json.load(uploaded_config)
+
+                # Validate config structure
+                if "schema_fields" in loaded_conf:
+                    if not isinstance(loaded_conf["schema_fields"], list):
+                        st.error("配置文件格式错误：schema_fields 应为列表。")
+                        loaded_conf.pop("schema_fields")
+                    else:
+                        required_keys = {"name", "type"}
+                        for i, field in enumerate(loaded_conf["schema_fields"]):
+                            if not isinstance(field, dict) or not required_keys.issubset(field.keys()):
+                                st.error(f"配置文件格式错误：schema_fields[{i}] 缺少必需键 (name, type)。")
+                                loaded_conf.pop("schema_fields")
+                                break
+                            # Ensure all expected keys exist with defaults
+                            field.setdefault("options", "")
+                            field.setdefault("description", "")
+
+                if "prompt_configs" in loaded_conf:
+                    if not isinstance(loaded_conf["prompt_configs"], list) or not loaded_conf["prompt_configs"]:
+                        st.error("配置文件格式错误：prompt_configs 应为非空列表。")
+                        loaded_conf.pop("prompt_configs")
+                    else:
+                        required_cfg_keys = {"name", "system", "user"}
+                        for i, cfg in enumerate(loaded_conf["prompt_configs"]):
+                            if not isinstance(cfg, dict) or not required_cfg_keys.issubset(cfg.keys()):
+                                st.error(f"配置文件格式错误：prompt_configs[{i}] 缺少必需键 (name, system, user)。")
+                                loaded_conf.pop("prompt_configs")
+                                break
+
                 # Update Session State
                 if "schema_fields" in loaded_conf:
                     st.session_state.schema_fields = loaded_conf["schema_fields"]
@@ -140,7 +169,11 @@ def render_sidebar():
                 if "prompt_configs" in loaded_conf:
                     st.session_state.prompt_configs = loaded_conf["prompt_configs"]
                 if "current_config_idx" in loaded_conf:
-                    st.session_state.current_config_idx = loaded_conf["current_config_idx"]
+                    idx = loaded_conf["current_config_idx"]
+                    if idx < len(st.session_state.prompt_configs):
+                        st.session_state.current_config_idx = idx
+                    else:
+                        st.session_state.current_config_idx = 0
                 
                 # Sync global for compatibility
                 if st.session_state.prompt_configs:
@@ -155,8 +188,6 @@ def render_sidebar():
                          st.session_state["user_prompt_area"] = curr["user"]
                     if "cfg_name_input" in st.session_state:
                          st.session_state["cfg_name_input"] = curr["name"]
-                    if "config_selector" in st.session_state:
-                        st.session_state["config_selector"] = f"{st.session_state.current_config_idx}: {curr['name']}"
                 
                 # 设置成功标记
                 st.session_state.import_success_msg = True
@@ -208,8 +239,8 @@ def render_sidebar():
                 "help": "在 aistudio.google.com 获取"
             },
             "Claude (Anthropic)": {
-                "base_url": "https://api.anthropic.com", # Not used directly by AsyncOpenAI but good for ref
-                "models": ["claude-3-5-sonnet-20240620", "claude-3-5-haiku-20241022", "claude-3-opus-20240229"],
+                "base_url": "https://api.anthropic.com",
+                "models": ["claude-sonnet-4-20250514", "claude-haiku-4-20250414", "claude-3-5-sonnet-20241022"],
                 "key_label": "Anthropic API Key",
                 "help": "在 console.anthropic.com 获取"
             }

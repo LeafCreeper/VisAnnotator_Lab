@@ -32,7 +32,16 @@ def render_eval_tab(config):
         st.session_state.experiment_results = {} # {config_name: {index: result_dict}}
 
     tab_set, tab_run = st.tabs(["1. 构建验证集 (Human Label)", "2. 提示词对比实验 (Experiments)"])
-    
+
+    # --- Prune stale validation indices that no longer exist in the current DataFrame ---
+    valid_df_indices = set(st.session_state.df.index.tolist())
+    stale_indices = [idx for idx in st.session_state.validation_indices if idx not in valid_df_indices]
+    if stale_indices:
+        st.session_state.validation_indices = [idx for idx in st.session_state.validation_indices if idx in valid_df_indices]
+        # Also clean up human_annotations for stale indices
+        for idx in stale_indices:
+            st.session_state.human_annotations.pop(idx, None)
+
     # --- Tab 1: Build Validation Set ---
     with tab_set:
         st.subheader("人工标注验证集")
@@ -103,13 +112,17 @@ def render_eval_tab(config):
                     for idx in st.session_state.validation_indices:
                         if idx not in st.session_state.human_annotations:
                             st.session_state.human_annotations[idx] = {}
-                            
+
                         for fname, col_name in mapping.items():
                             if col_name != "(不导入)":
-                                val = st.session_state.df.at[idx, col_name]
-                                st.session_state.human_annotations[idx][fname] = str(val)
-                    
-                    st.success(f"成功为验证集导入了标注数据！")
+                                try:
+                                    val = st.session_state.df.at[idx, col_name]
+                                    st.session_state.human_annotations[idx][fname] = str(val)
+                                    imported_count += 1
+                                except (KeyError, IndexError):
+                                    pass
+
+                    st.success(f"成功导入了 {imported_count} 个标注值！")
                     st.rerun()
 
             st.divider()
@@ -145,9 +158,13 @@ def render_eval_tab(config):
                         st.session_state.human_annotations[idx] = {}
                     
                     # Input fields grid
-                    input_cols = st.columns(len(schema_fields))
-                    
-                    for i, field in enumerate(schema_fields):
+                    active_fields = [f for f in schema_fields if f.get("name")]
+                    if not active_fields:
+                        st.warning("请先定义 Schema 字段。")
+                        continue
+                    input_cols = st.columns(len(active_fields))
+
+                    for i, field in enumerate(active_fields):
                         field_name = field["name"]
                         if not field_name: continue
                         
@@ -155,7 +172,10 @@ def render_eval_tab(config):
                         
                         with input_cols[i]:
                             if field["type"] == "Enum":
-                                options = [opt.strip() for opt in field["options"].split(",") if opt.strip()]
+                                options = [opt.strip() for opt in field.get("options", "").split(",") if opt.strip()]
+                                if not options:
+                                    st.warning(f"字段 {field_name} 未定义选项")
+                                    continue
                                 index = options.index(current_val) if current_val in options else 0
                                 
                                 new_val = st.selectbox(

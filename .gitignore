@@ -4,3 +4,4 @@ GEMINI.md
 __pycache__/
 *.pyc
 logs*
+.claude/

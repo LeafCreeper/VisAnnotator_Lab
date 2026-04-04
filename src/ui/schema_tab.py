@@ -36,8 +36,11 @@ def render_schema_tab(config):
                 
                 c3, c4 = st.columns([1, 2])
                 with c3:
-                    type_val = st.selectbox(f"类型 #{i+1}", ["String", "Integer", "Boolean", "Enum", "List"], 
-                                            index=["String", "Integer", "Boolean", "Enum", "List"].index(field["type"])
+                    type_options = ["String", "Integer", "Boolean", "Enum", "List"]
+                    current_type = field.get("type", "String")
+                    type_index = type_options.index(current_type) if current_type in type_options else 0
+                    type_val = st.selectbox(f"类型 #{i+1}", type_options,
+                                            index=type_index
                                             , key=f"field_type_{i}",
                                             on_change=lambda i=i: st.session_state.schema_fields[i].update({"type": st.session_state[f"field_type_{i}"]}))
                 with c4:
@@ -84,8 +87,6 @@ def render_schema_tab(config):
             st.session_state.prompt_configs.append(new_cfg)
             new_idx = len(st.session_state.prompt_configs) - 1
             st.session_state.current_config_idx = new_idx
-            # Manually update the selectbox state to match the new item
-            st.session_state.config_selector = f"{new_idx}: {new_cfg['name']}"
 
         def on_config_del():
             idx = st.session_state.current_config_idx
@@ -93,9 +94,6 @@ def render_schema_tab(config):
                 st.session_state.prompt_configs.pop(idx)
                 new_idx = max(0, idx - 1)
                 st.session_state.current_config_idx = new_idx
-                # Manually update selectbox state
-                new_name = st.session_state.prompt_configs[new_idx]["name"]
-                st.session_state.config_selector = f"{new_idx}: {new_name}"
             else:
                 st.toast("至少保留一个配置！", icon="⚠️")
         
@@ -129,11 +127,6 @@ def render_schema_tab(config):
             def on_name_change():
                 new_name = st.session_state[f"cfg_name_input"]
                 st.session_state.prompt_configs[current_idx]["name"] = new_name
-                # Update selectbox state to reflect name change immediately?
-                # This is tricky because key 'config_selector' holds the old string. 
-                # But on rerun, options list regenerates. 
-                # Ideally we update the selector string too to avoid "value not in options"
-                st.session_state.config_selector = f"{current_idx}: {new_name}"
 
             st.text_input(
                 "配置名称", 

@@ -15,7 +15,10 @@ async def call_llm_batch(indices, rows_data, system_prompt, user_tmpl, schema, c
     """
     Async call to LLM API (OpenAI-compatible or Claude) for a batch of rows.
     """
-    api_key = config["api_key"]
+    api_key = config["api_key"].strip() if config.get("api_key") else ""
+    if not api_key:
+        return [{"index": idx, "status": "error", "error": "API Key is empty"} for idx in indices]
+
     base_url = config.get("base_url")
     model = config["model"]
     temperature = config["temperature"]
@@ -73,7 +76,9 @@ async def call_llm_batch(indices, rows_data, system_prompt, user_tmpl, schema, c
         # We will append the schema to the User Prompt or System Prompt.
         
         full_system = f"{system_msg}\n\nOutput strictly following this JSON schema:\n{json.dumps(batch_schema)}"
-        
+
+        json_prefill = "{"
+
         try:
             response = await client.messages.create(
                 model=model,
@@ -82,12 +87,14 @@ async def call_llm_batch(indices, rows_data, system_prompt, user_tmpl, schema, c
                 system=full_system,
                 messages=[
                     {"role": "user", "content": combined_user_content},
-                    {"role": "assistant", "content": "{"} # Prefill to force JSON
+                    {"role": "assistant", "content": json_prefill}
                 ]
             )
-            
+
             # Reconstruct JSON (Prefill means we need to add '{' back)
-            content = "{" + response.content[0].text
+            if not response.content or not response.content[0].text:
+                return [{"index": idx, "status": "error", "raw": "", "error": "LLM returned empty response"} for idx in indices]
+            content = json_prefill + response.content[0].text
             
             # Parsing logic is same as below
             try:
@@ -127,7 +134,9 @@ async def call_llm_batch(indices, rows_data, system_prompt, user_tmpl, schema, c
             )
             
             content = response.choices[0].message.content
-            
+            if not content:
+                return [{"index": idx, "status": "error", "raw": "", "error": "LLM returned empty response"} for idx in indices]
+
             try:
                 parsed_root = json.loads(content)
                 results_list = parsed_root.get("results", [])
@@ -210,7 +219,10 @@ async def run_batch_annotation(df, system_prompt, user_tmpl, schema, schema_fiel
                         chunk_sub_results.append(sub_res[0])
                     
                     # Merge results
-                    list_key = schema_fields[0]["name"]
+                    if not schema_fields:
+                        list_key = "items"
+                    else:
+                        list_key = schema_fields[0]["name"]
                     merged_list = []
                     raw_combined = ""
                     for sr in chunk_sub_results:
@@ -272,13 +284,24 @@ async def run_trueskill_annotation(df, system_prompt, user_tmpl, schema_fields, 
     batch_size = concurrency 
     
     sem = asyncio.Semaphore(concurrency)
-    api_key = config["api_key"]
+    api_key = config["api_key"].strip() if config.get("api_key") else ""
+    if not api_key:
+        return [{"index": idx, "status": "error", "error": "API Key is empty", "parsed": {}, "raw": ""} for idx in indices]
+
     base_url = config.get("base_url")
     model = config["model"]
     temperature = config["temperature"]
     max_tokens = config["max_tokens"]
-    
-    client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+    provider = config.get("provider", "DeepSeek")
+
+    is_claude = "Claude" in provider
+
+    if is_claude:
+        if not AsyncAnthropic:
+            return [{"index": idx, "status": "error", "error": "Anthropic library not installed.", "parsed": {}, "raw": ""} for idx in indices]
+        client = AsyncAnthropic(api_key=api_key)
+    else:
+        client = AsyncOpenAI(api_key=api_key, base_url=base_url)
 
     # Get all variable names
     var_names = [f["name"] for f in schema_fields]
@@ -330,17 +353,36 @@ async def run_trueskill_annotation(df, system_prompt, user_tmpl, schema_fields, 
 
         async with sem:
             try:
-                response = await client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": comparison_prompt}
-                    ],
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    response_format={"type": "json_object"}
-                )
-                content = response.choices[0].message.content
+                if is_claude:
+                    full_system = f"{system_prompt}\n\nYou MUST output valid JSON."
+                    json_prefill = "{"
+                    response = await client.messages.create(
+                        model=model,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        system=full_system,
+                        messages=[
+                            {"role": "user", "content": comparison_prompt},
+                            {"role": "assistant", "content": json_prefill}
+                        ]
+                    )
+                    if not response.content or not response.content[0].text:
+                        raise ValueError("LLM returned empty response")
+                    content = json_prefill + response.content[0].text
+                else:
+                    response = await client.chat.completions.create(
+                        model=model,
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": comparison_prompt}
+                        ],
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        response_format={"type": "json_object"}
+                    )
+                    content = response.choices[0].message.content
+                    if not content:
+                        raise ValueError("LLM returned empty response")
                 parsed = json.loads(content)
                 
                 # Extract winners for each var
